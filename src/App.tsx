@@ -31,6 +31,140 @@ import { uid, parseNGExcel, parseDEDINIPDF, parseHYDROCONPDF } from './parsers';
 
 const STORAGE_KEY = 'projetos_2t_unificado_v1_react';
 
+function migrateOldDataToNewSchema(rawData: any): Project[] {
+  if (!rawData) return [];
+  
+  let projectsList: any[] = [];
+  if (Array.isArray(rawData)) {
+    projectsList = rawData;
+  } else if (rawData && typeof rawData === 'object') {
+    if (Array.isArray(rawData.projetos)) {
+      projectsList = rawData.projetos;
+    } else if (Array.isArray(rawData.projects)) {
+      projectsList = rawData.projects;
+    }
+  }
+
+  return projectsList.map((p: any) => {
+    // If it's already a modern Project:
+    if (p.subprojetos && Array.isArray(p.subprojetos)) {
+      return {
+        id: String(p.id || uid()),
+        cliente: p.cliente || 'NG',
+        nome: p.nome || 'S/NOME',
+        os: String(p.os || ''),
+        subprojetos: p.subprojetos.map((sp: any) => ({
+          id: String(sp.id || uid()),
+          nome: sp.nome || 'S/NOME',
+          nr: String(sp.nr || ''),
+          items: (sp.items || []).map((item: any) => ({
+            id: String(item.id || uid()),
+            req: item.req || '',
+            po: item.po || '',
+            pos: item.pos || '',
+            des: item.des || '',
+            qtd: typeof item.qtd === 'number' ? item.qtd : 1,
+            descricao: item.descricao || '',
+            desenho: item.desenho || '',
+            nr: item.nr || '',
+            material: item.material || '',
+            dimensao: item.dimensao || '',
+            os: String(item.os || p.os || ''),
+            nfs: Array.isArray(item.nfs) ? item.nfs.map((nf: any) => ({
+              id: String(nf.id || uid()),
+              numero: String(nf.numero || ''),
+              qtd: typeof nf.qtd === 'number' ? nf.qtd : 0,
+              data: nf.data || '',
+              obs: nf.obs || ''
+            })) : [],
+            qtdRecebida: typeof item.qtdRecebida === 'number' ? item.qtdRecebida : 0,
+            status: item.status || 'PEND'
+          }))
+        }))
+      };
+    }
+
+    // If it is from the old legacy HTML format (projects -> drawings -> pieces):
+    const subprojetos: SubProject[] = [];
+    const drawings = p.drawings || [];
+    for (const d of drawings) {
+      const items: ProjectItem[] = [];
+      const pieces = d.pieces || [];
+      for (const piece of pieces) {
+        const pieceId = String(piece.id || uid());
+        const desc = piece.name || 'Sem Descrição';
+        const mat = piece.material || '';
+        const dim = piece.measure || '';
+        const drawingName = d.name || '';
+        
+        let qty = 1;
+        const m = desc.match(/^(\d+)\s*-\s*(.*)/);
+        let cleanedDesc = desc;
+        if (m) {
+          qty = parseInt(m[1], 10) || 1;
+          cleanedDesc = m[2];
+        }
+
+        const piecesNfs: NF[] = [];
+        let qtdRecebida = 0;
+        if (piece.received) {
+          qtdRecebida = qty;
+          piecesNfs.push({
+            id: uid(),
+            numero: String(piece.nf || 'S/NF'),
+            qtd: qty,
+            data: piece.receivedDate || '',
+            obs: piece.semNF ? 'Lançado sem NF' : ''
+          });
+        }
+
+        items.push({
+          id: pieceId,
+          req: '',
+          po: p.orderNumber || '',
+          pos: piece.position || '',
+          des: piece.position || '',
+          qtd: qty,
+          descricao: cleanedDesc,
+          desenho: drawingName,
+          nr: drawingName,
+          material: mat,
+          dimensao: dim,
+          os: String(p.os || ''),
+          nfs: piecesNfs,
+          qtdRecebida,
+          status: piece.received ? 'OK' : 'PEND'
+        });
+      }
+
+      subprojetos.push({
+        id: String(d.id || uid()),
+        nome: d.name || 'Desenho sem Nome',
+        nr: d.name || '',
+        items
+      });
+    }
+
+    let cliente: 'NG' | 'DEDINI' | 'HYDROCON' = 'NG';
+    const oldClient = String(p.client || '').toUpperCase();
+    if (oldClient.includes('DEDINI')) {
+      cliente = 'DEDINI';
+    } else if (oldClient.includes('HYDROCON')) {
+      cliente = 'HYDROCON';
+    } else if (oldClient.includes('INPASA') || oldClient.includes('NG')) {
+      cliente = 'NG';
+    }
+
+    return {
+      id: String(p.id || uid()),
+      cliente,
+      nome: p.number || 'Projeto sem Nome',
+      os: String(p.os || ''),
+      subprojetos
+    };
+  });
+}
+
 export default function App() {
   // -------------------------------------------------------------
   // STATE MANAGEMENT
@@ -115,11 +249,37 @@ export default function App() {
   useEffect(() => {
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
+      let loadedProjs: any[] = [];
       if (stored) {
         const parsed = JSON.parse(stored);
         if (parsed.projetos && Array.isArray(parsed.projetos)) {
-          setProjetos(parsed.projetos);
+          loadedProjs = parsed.projetos;
+        } else if (parsed.projects && Array.isArray(parsed.projects)) {
+          loadedProjs = parsed.projects;
         }
+      }
+
+      // Check legacy keys
+      try {
+        const oldNgProj = localStorage.getItem('ng_projects');
+        if (oldNgProj && loadedProjs.length === 0) {
+          const parsedOld = JSON.parse(oldNgProj);
+          if (Array.isArray(parsedOld)) {
+            loadedProjs = parsedOld;
+          } else if (parsedOld && Array.isArray(parsedOld.projects)) {
+            loadedProjs = parsedOld.projects;
+          }
+        }
+      } catch (errOld) {
+        console.error("Failed to check legacy elements", errOld);
+      }
+
+      if (loadedProjs.length > 0) {
+        const migrated = migrateOldDataToNewSchema(loadedProjs);
+        setProjetos(migrated);
+        
+        // Save back the clean schema representation
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ projetos: migrated }));
       }
     } catch (e) {
       console.error("Local storage lookup failed", e);
@@ -128,8 +288,9 @@ export default function App() {
 
   const saveState = (updatedProjetos: Project[]) => {
     try {
-      setProjetos(updatedProjetos);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ projetos: updatedProjetos }));
+      const migrated = migrateOldDataToNewSchema(updatedProjetos);
+      setProjetos(migrated);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ projetos: migrated }));
     } catch (err) {
       console.error("Error writing database state to storage", err);
     }
@@ -1199,13 +1360,26 @@ export default function App() {
       try {
         const text = event.target?.result as string;
         const data = JSON.parse(text);
-        if (!data.projetos || !Array.isArray(data.projetos)) {
-          throw new Error('Arquivo não possui o schema de dados unificado de projetos.');
+        
+        let targetList: any[] = [];
+        if (Array.isArray(data)) {
+          targetList = data;
+        } else if (data && typeof data === 'object') {
+          if (Array.isArray(data.projetos)) {
+            targetList = data.projetos;
+          } else if (Array.isArray(data.projects)) {
+            targetList = data.projects;
+          }
         }
 
-        const totalProjs = data.projetos.length;
-        const totalRows = data.projetos.reduce(
-          (sum: number, p: Project) => sum + p.subprojetos.reduce((b, s) => b + s.items.length, 0),
+        if (targetList.length === 0) {
+          throw new Error('Arquivo de backup vazio ou formato de carregamento não suportado.');
+        }
+
+        const migrated = migrateOldDataToNewSchema(targetList);
+        const totalProjs = migrated.length;
+        const totalRows = migrated.reduce(
+          (sum: number, p: Project) => sum + (p.subprojetos || []).reduce((b, s) => b + (s.items || []).length, 0),
           0
         );
 
@@ -1214,8 +1388,8 @@ export default function App() {
             `Deseja realmente restaurar este backup?\n\n- Total de Projetos no Backup: ${totalProjs}\n- Total de Itens: ${totalRows}\n\nATENÇÃO: Toda a base local de dados atual será substituída por este arquivo.`
           )
         ) {
-          saveState(data.projetos);
-          setCurrentProjectId(data.projetos.length > 0 ? data.projetos[0].id : null);
+          saveState(migrated);
+          setCurrentProjectId(migrated.length > 0 ? migrated[0].id : null);
           clearLogs();
           addLog(`Backup carregado com sucesso! ${totalProjs} projetos restaurados na base de dados.`, 'ok');
         }
@@ -1235,11 +1409,11 @@ export default function App() {
 
   // Global counts for active client
   const globalItemsCount = activeClientProjs.reduce(
-    (acc, p) => acc + p.subprojetos.reduce((sSum, sub) => sSum + sub.items.length, 0),
+    (acc, p) => acc + (p.subprojetos || []).reduce((sSum, sub) => sSum + (sub.items || []).length, 0),
     0
   );
   const globalRecebidosCount = activeClientProjs.reduce(
-    (acc, p) => acc + p.subprojetos.reduce((sSum, sub) => sSum + sub.items.filter((i) => i.status === 'OK').length, 0),
+    (acc, p) => acc + (p.subprojetos || []).reduce((sSum, sub) => sSum + (sub.items || []).filter((i) => i.status === 'OK').length, 0),
     0
   );
   const globalPendentesCount = globalItemsCount - globalRecebidosCount;
