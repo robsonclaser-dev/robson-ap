@@ -1,0 +1,6 @@
+{
+  "name": "2T Soluções — Gestão de Projetos Unificado",
+  "description": "Sistema unificado para importação de planilhas de projeto (NG, Dedini, Hydrocon), controle de recebimento de materiais, controle de saldos e lançamentos de Notas Fiscais sem duplicidades.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
